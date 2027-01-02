@@ -21,7 +21,7 @@ instance Monad (Result e)
 -- with finalizers).
 import std::convert::Infallible
 
-import id_effect::{Effect, HNil, Never, effect, hlist, succeed, suspend}
+import id_effect::{Effect, HNil, Never, effect, from_result, hlist, succeed, suspend}
 
 import std::sync::Arc
 
@@ -37,7 +37,7 @@ import crate::http::{Settings, Signer, router}
 
 import nix_store_core::signing::parse_secret_key
 
-import crate::store::{StoreError, lifted, live}
+import crate::store::{StoreError, live}
 
 -- Why the program stopped: each is the operator's to fix before a restart.
 @derive Debug
@@ -109,7 +109,7 @@ read_key_file path = do
   Ok (Signer (Some key))
 
 load_signer : Option String -> Effect Signer AppError HNil
-load_signer file = suspend (move \-> lifted ((read_signer file).map_err SignKey))
+load_signer file = suspend (move \-> from_result ((read_signer file).map_err SignKey))
 
 -- Connections in the store's pool: two per CPU.
 pool_size : usize
@@ -129,19 +129,9 @@ program =
         ~serve(router(hlist![store, settings, signer])).provide(host).map_err(AppError::from)
     }
 
--- On a fiber of the runtime's executor: `run_main` polls its root fiber on
--- the calling thread, outside the tokio context the HTTP listener needs, so
--- the program runs as the root's child. Structured: an interrupt of the root
--- (Ctrl-C, SIGINT) interrupts and awaits the child, so the server drains and
--- every finalizer runs before the 130 exit.
-supervised : Effect Infallible AppError ConfigEnv
-supervised =
-  rust
-    effect! {
-        let child = ~program().fork();
-        ~child.join::<ConfigEnv>()
-    }
-
--- The process: the environment as the config provider, under `run_main`.
+-- The process: the environment as the config provider, under `run_main`. The
+-- program runs `on_executor` (as the root's child, inside the tokio context the
+-- HTTP listener needs); an interrupt of the root (Ctrl-C, SIGINT) interrupts and
+-- awaits it, so the server drains and every finalizer runs before the 130 exit.
 pub main_code : std::process::ExitCode
-main_code = id_effect_cli::run_main (supervised ().provide_layer (id_effect_config::EnvConfigProviderLive::layer ())) HNil (id_effect_cli::RunMainConfig::default ())
+main_code = id_effect_cli::run_main ((id_effect_cli::on_executor (program ())).provide_layer (id_effect_config::EnvConfigProviderLive::layer ())) HNil (id_effect_cli::RunMainConfig::default ())
