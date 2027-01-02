@@ -11,7 +11,7 @@ import std::sync::Arc
 import std::sync::atomic::{AtomicU64, Ordering}
 import std::time::Duration
 
-import id_effect::{Effect, HNil, Never, Schedule, succeed, suspend}
+import id_effect::{Effect, HNil, Never, Schedule, from_result, succeed, suspend}
 import nix_store_core::narinfo::NarInfo
 
 @derive Debug Default
@@ -98,26 +98,27 @@ write_atomic file text =
   (fs::set_permissions (&tmp) (std::os::unix::fs::PermissionsExt::from_mode 0o644))?
   fs::rename (&tmp) file
 
-flushed : Arc Counters -> String -> Effect () Never HNil
+flushed : Arc Counters -> String -> Effect () std::io::Error HNil
 flushed c dir = suspend $ move \-> flush_now c dir
 
-flush_now : Arc Counters -> String -> Effect () Never HNil
+flush_now : Arc Counters -> String -> Effect () std::io::Error HNil
 flush_now c dir =
   file = (Path::new $ &dir).join FILE
-  said $ write_atomic (&file) $ &text_of (&c)
+  from_result $ write_atomic (&file) $ &text_of (&c)
 
-said : std::io::Result () -> Effect () Never HNil
-said r =
-  | r is Err e = eprintln!("vcache: metrics: {e}")
+said : std::io::Error -> Effect () Never HNil
+said e =
+  eprintln!("vcache: metrics: {e}")
 
   rust
     succeed(())
 
--- The flusher: the counters into `dir`/vcache.prom now and every FLUSH_SECS.
+-- The flusher: the counters into `dir`/vcache.prom now and every FLUSH_SECS; a
+-- failed write is reported and the next one still runs.
 pub flusher : Arc Counters -> String -> Effect () Never HNil
 flusher c dir =
   every = Schedule::spaced $ Duration::from_secs FLUSH_SECS
-  (Effect::repeat (move \-> flushed (c.clone ()) $ dir.clone ()) every).map (\_ -> ())
+  (Effect::repeat_catching (move \-> flushed (c.clone ()) $ dir.clone ()) every said).map (\_ -> ())
 
 @cfg test
 sample : NarInfo

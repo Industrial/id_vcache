@@ -23,7 +23,7 @@ import std::sync::{Arc, Mutex}
 
 import rusqlite::Connection
 
-import id_effect::{Effect, HNil, Pool, fail, succeed, suspend}
+import id_effect::{Effect, HNil, Pool, from_result, succeed, suspend}
 
 import nix_store_core::db
 
@@ -82,12 +82,6 @@ instance PartialEq Conn
   eq : &Self -> &Self -> bool
   eq it other = Arc::ptr_eq (&it.inner) (&other.inner)
 
--- An effect for a computed result: the planned failure stays typed.
-pub lifted : given <A: Send + 'static, E: Send + 'static> Result A E -> Effect A E HNil
-lifted r =
-  | r is Ok a = succeed a
-  | r is Err e = fail e
-
 unavailable : given <T: std::fmt::Display> T -> StoreError
 unavailable e = Unavailable (e.to_string ())
 
@@ -113,14 +107,14 @@ instance PathInfos SqliteStore
   lookup it hash =
     pool = it.pool.clone ()
     dir = it.store_dir.clone ()
-    Effect::scoped (move \scope -> (pool.get (&scope)).flat_map (move \conn -> suspend (move \-> lifted (query conn dir hash))))
+    Effect::scoped (move \scope -> (pool.get (&scope)).flat_map (move \conn -> suspend (move \-> from_result (query conn dir hash))))
 
 -- Open the live store. One connection is opened (and pooled) up front, so a
 -- missing or unreadable database fails at startup instead of per request.
 pub live : String -> String -> usize -> Effect PathInfoStore StoreError HNil
 live db_path store_dir capacity =
   probe = db_path.clone ()
-  pool = Pool::new (capacity.max 1) (move \-> lifted (open_conn (probe.clone ())))
+  pool = Pool::new (capacity.max 1) (move \-> from_result (open_conn (probe.clone ())))
   checked = pool.clone ()
   (Effect::scoped (move \scope -> (checked.get (&scope)).map (\_ -> ()))).map (move \_ -> PathInfoStore (Arc::new (SqliteStore { pool, store_dir })))
 
